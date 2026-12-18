@@ -57,6 +57,8 @@ const LOOK_EVERY: Duration = Duration::from_millis(100);
 #[derive(Clone)]
 pub struct IconInfo {
     pub app: DockApp,
+    /// Stable per-button identity (matches `app.key` when combined, `"{key}#{hwnd}"` when uncombined).
+    pub button_key: String,
     /// The app's picture for the big icon of a window with no live picture (48 px), if the island has it by now.
     pub icon: Option<Arc<RenderImage>>,
     /// The same for the title row's small icon (16 px): a picture kept near that size, not the big one reduced.
@@ -130,7 +132,7 @@ pub fn icon_hover(info: Option<IconInfo>, cx: &mut App) {
     }
     let input = match info {
         Some(i) => {
-            let key = i.app.key.clone();
+            let key = if i.button_key.is_empty() { i.app.key.clone() } else { i.button_key.clone() };
             let mut refs = winops::refs(&i.app.windows);
             let host = host_g(cx);
             // (the app's list follows which of its windows was in front last; the cards do not)

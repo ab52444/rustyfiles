@@ -228,6 +228,17 @@ pub fn key_of(app: &rf_win::dock::DockApp) -> String {
     if app.pinned { format!("pin:{}", app.name.to_lowercase()) } else { format!("run:{}", app.key) }
 }
 
+/// Per-button feedback identity: when individual window buttons are shown, scopes feedback to the button's HWND so clicking one
+/// window does not animate sibling buttons of the same app.
+pub fn key_of_button(app: &rf_win::dock::DockApp, uncombined: bool) -> String {
+    let base = key_of(app);
+    if uncombined && app.windows.len() == 1 {
+        format!("{base}#{}", app.windows[0])
+    } else {
+        base
+    }
+}
+
 impl Feedback {
     /// A click got `answer` at `now`. `animate`: the app's animations are on.
     pub fn click(&mut self, key: &str, answer: Answer, now: u64, animate: bool) {

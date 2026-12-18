@@ -33,6 +33,12 @@ struct Feed {
 static FEED: Mutex<Feed> = Mutex::new(Feed { listeners: Vec::new(), watch: None });
 /// Counts the task-list events (a window came, went, was shown, hidden, minimised, restored or took the front).
 static EVENTS: AtomicU64 = AtomicU64::new(0);
+/// Whether any dock currently displays individual window titles and therefore needs `EVENT_OBJECT_NAMECHANGE` refreshes.
+static WATCH_TITLES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_watch_titles(on: bool) {
+    WATCH_TITLES.store(on, Ordering::Relaxed);
+}
 
 struct Listing {
     events: u64,
@@ -60,7 +66,7 @@ pub fn subscribe(tx: UnboundedSender<()>) {
 
 /// Called on the watch's background thread, at most once a frame.
 fn on_change(changes: Changes) {
-    if !(changes.list || changes.active || (changes.titles && super::thin::window_titles())) {
+    if !(changes.list || changes.active || (changes.titles && (super::thin::window_titles() || WATCH_TITLES.load(Ordering::Relaxed)))) {
         return;
     }
     EVENTS.fetch_add(1, Ordering::SeqCst);

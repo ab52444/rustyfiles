@@ -9,7 +9,7 @@
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Threading::{GetCurrentProcessId, OpenProcess, PROCESS_TERMINATE, TerminateProcess};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GetClassNameW, GetShellWindow, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, PostMessageW, SC_CLOSE, WM_SYSCOMMAND,
+    FindWindowExW, GetClassNameW, GetShellWindow, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW, SC_CLOSE, WM_SYSCOMMAND,
 };
 
 fn h(hwnd: isize) -> HWND {
@@ -30,6 +30,11 @@ pub fn window_title(hwnd: isize) -> String {
 /// Whether the window is minimised.
 pub fn is_minimized(hwnd: isize) -> bool {
     hwnd != 0 && unsafe { IsIconic(h(hwnd)).as_bool() }
+}
+
+/// Whether the window is maximised.
+pub fn is_maximized(hwnd: isize) -> bool {
+    hwnd != 0 && unsafe { IsZoomed(h(hwnd)).as_bool() }
 }
 
 /// A window as the dock saw it: its handle and the process it belonged to then.

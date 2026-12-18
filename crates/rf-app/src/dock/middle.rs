@@ -200,6 +200,12 @@ pub struct MiddleIsland {
     last_icons: Vec<super::empty::IconBox>,
     /// Last rendered window viewport height (logical px), used to mirror pointer Y into logical coordinates on Top edge.
     last_vh: f32,
+    /// Stable first-seen HWND order for individual window buttons (prevents Z-order shuffling on click).
+    seen_windows: Vec<isize>,
+    /// Whether this dock currently renders uncombined individual window buttons.
+    uncombined: bool,
+    /// Cached per-button `(hwnd, title, minimized, maximized)` snapshot when titles or individual buttons are active.
+    last_win_meta: Vec<(isize, String, bool, bool)>,
     /// What the icons do after a click: the bounce of a start with its pulsing mark, the pulse of a window brought forward, the dip of a
     /// minimise, the shake of a failed start (`feedback.rs`).
     feedback: feedback::Feedback,
@@ -313,6 +319,9 @@ impl MiddleIsland {
             last_glass: [0.0; 4],
             last_icons: Vec::new(),
             last_vh: 0.0,
+            seen_windows: Vec::new(),
+            uncombined: false,
+            last_win_meta: Vec::new(),
             feedback: feedback::Feedback::default(),
             feel_keys: Vec::new(),
             last_groups: Vec::new(),
@@ -359,7 +368,7 @@ impl MiddleIsland {
             initial = model::shape(initial, hidden, &s.dock_ignored_apps, s.dock_running_divider, s.dock_show_task_manager);
         }
         me.items = initial;
-        me.feel_keys = feel_keys(&me.items);
+        me.feel_keys = feel_keys(&me.items, me.uncombined);
         me.slots = model::slots(&me.items);
         me.icon_srcs = icon_sources(&me.items);
         me.reported = me.width();
@@ -372,7 +381,7 @@ impl MiddleIsland {
 
     /// The island's width at rest (logical px).
     pub fn width(&self) -> f32 {
-        if super::thin::window_titles() {
+        if super::thin::window_titles() || self.uncombined {
             return plan::task_width_at_rest(&self.slots, &self.running_flags());
         }
         plan::middle_width_at_rest(icon_count(&self.slots), self.slots.iter().filter(|s| **s == Slot::Separator).count())
@@ -470,12 +479,24 @@ impl MiddleIsland {
             items.retain(|i| !matches!(i, DockItem::App(a) if !a.pinned && !a.running() && left.iter().any(|l| l.key == a.key || l.launch == a.launch)));
         }
         left.extend(split_idle_pins(&mut items, self.mon.is_home(), pins_left, pins_main_only));
+        let uncombined = self.uncombined;
+        if uncombined {
+            super::task_feed::set_watch_titles(true);
+            items = model::expand_windows(items, &self.last_groups, foreground, &mut self.seen_windows);
+        }
         self.set_left_pins(left, cx);
-        let wanting = wanting_attention(&items);
+        let wanting = wanting_attention(&items, uncombined);
         let attention_changed = wanting != self.wanting;
         self.wanting = wanting;
-        let badges_changed = self.take_badges(&items, cx);
-        if (attention_changed || badges_changed) && items == self.items {
+        let badges_changed = self.take_badges(&items, uncombined, cx);
+        let win_meta = if super::thin::window_titles() || uncombined {
+            collect_win_meta(&items, &self.last_groups, foreground)
+        } else {
+            Vec::new()
+        };
+        let meta_changed = win_meta != self.last_win_meta;
+        self.last_win_meta = win_meta;
+        if (attention_changed || badges_changed || meta_changed) && items == self.items {
             cx.notify();
             return;
         }
@@ -506,7 +527,7 @@ impl MiddleIsland {
             self.settle = None;
             self.press_at = None;
         }
-        self.feel_keys = feel_keys(&self.items);
+        self.feel_keys = feel_keys(&self.items, uncombined);
         // an app that has a window now is no longer starting
         if self.feedback.has_pending_start() {
             for (item, key) in self.items.iter().zip(&self.feel_keys) {
@@ -819,14 +840,15 @@ impl MiddleIsland {
     /// their own sizes), if it has been loaded: the kept picture nearest above that size, so it is not reduced by much.
     /// Reads the badges of the apps' windows and makes a picture of each new one; `true` when a badge came, changed or went. The
     /// pictures no longer drawn go back to the toolkit after this update (as the tray strip's do).
-    fn take_badges(&mut self, items: &[DockItem], cx: &mut Context<Self>) -> bool {
+    fn take_badges(&mut self, items: &[DockItem], uncombined: bool, cx: &mut Context<Self>) -> bool {
         let mut next = Vec::new();
         for item in items {
             let DockItem::App(a) = item else { continue };
             let Some(b) = rf_win::dock::badges::of(&a.windows) else { continue };
-            let kept = self.badges.iter().find(|p| p.key == a.key && p.generation == b.generation).map(|p| (p.src, p.images.clone()));
+            let bkey = model::button_id(a, uncombined);
+            let kept = self.badges.iter().find(|p| p.key == bkey && p.generation == b.generation).map(|p| (p.src, p.images.clone()));
             if let Some((src, images)) = kept.or_else(|| badge_images(&b.picture)) {
-                next.push(BadgePics { key: a.key.clone(), generation: b.generation, src, images });
+                next.push(BadgePics { key: bkey, generation: b.generation, src, images });
             }
         }
         let same = next.len() == self.badges.len() && next.iter().zip(&self.badges).all(|(n, o)| n.key == o.key && n.generation == o.generation);
@@ -928,14 +950,15 @@ impl MiddleIsland {
             ScrollDelta::Pixels(p) => f32::from(p.y) / WHEEL_PX_PER_LINE,
             // (a wheel set to one screen at a time: a page is one notch)
         };
-        if self.vol_rest.0 != a.key {
-            self.vol_rest = (a.key.clone(), 0.0);
+        let bkey = model::button_id(a, self.uncombined);
+        if self.vol_rest.0 != bkey {
+            self.vol_rest = (bkey.clone(), 0.0);
         }
         let notches = rf_win::appvolume::take_notches(&mut self.vol_rest.1, rf_win::appvolume::notches_of_lines(lines, rf_win::appvolume::wheel_lines()));
         if notches == 0 {
             return;
         }
-        let key = a.key.clone();
+        let key = bkey;
         if target == WheelTarget::Overall {
             if let Some((volume, muted)) = super::right::turn_system_volume(notches) {
                 self.volume_shown(key, Some(rf_win::appvolume::Level { volume, muted }), cx);
@@ -986,7 +1009,7 @@ impl MiddleIsland {
             self.hover_ix = Some(ix);
             let info = match (self.items.get(ix), self.icon_anchor_x(ix, cx)) {
                 (Some(DockItem::App(a)), Some(anchor_x)) if a.running() => {
-                    Some(hover_preview::IconInfo { app: a.clone(), icon: self.icon_for(ix, 48.0, cx), icon_small: self.icon_for(ix, 16.0, cx), anchor_x, glass: self.glass.clone() })
+                    Some(hover_preview::IconInfo { app: a.clone(), button_key: model::button_id(a, self.uncombined), icon: self.icon_for(ix, 48.0, cx), icon_small: self.icon_for(ix, 16.0, cx), anchor_x, glass: self.glass.clone() })
                 }
                 _ => None,
             };
@@ -1414,6 +1437,12 @@ impl MiddleIsland {
     /// A drop changed the order: the model is changed here and now (so that nothing flickers back while the file is written), the island is
     /// rebuilt from the task list it last saw, and the pin file is written on a worker thread.
     fn commit_drop(&mut self, landing: Landing, cx: &mut Context<Self>) {
+        if self.uncombined && reorder::reorder_windows(landing, &self.items, &mut self.seen_windows) {
+            let groups = self.last_groups.clone();
+            let foreground = self.last_foreground;
+            self.apply(groups, foreground, cx);
+            return;
+        }
         // (what the pin file is told, worked out from the pins as they were: their names are what it checks its own list against)
         let before: Vec<String> = self.pins.iter().map(|p| p.name.clone()).collect();
         let placed = reorder::placed(landing, &self.items, &self.pins);
@@ -1510,8 +1539,27 @@ fn icon_shape(srcs: &[IconSource]) -> (Option<&IconSource>, usize, isize) {
 }
 
 /// The identity every item's feedback is kept under (empty for the separator and the places), in the items' order.
-fn feel_keys(items: &[DockItem]) -> Vec<String> {
-    items.iter().map(|i| if let DockItem::App(a) = i { feedback::key_of(a) } else { String::new() }).collect()
+fn feel_keys(items: &[DockItem], uncombined: bool) -> Vec<String> {
+    items.iter().map(|i| if let DockItem::App(a) = i { feedback::key_of_button(a, uncombined) } else { String::new() }).collect()
+}
+
+/// Snapshot of `(hwnd, title, minimized, maximized)` for each running item so title and window-state changes always repaint.
+fn collect_win_meta(items: &[DockItem], groups: &[(String, Vec<Task>)], foreground: isize) -> Vec<(isize, String, bool, bool)> {
+    items
+        .iter()
+        .filter_map(|item| {
+            let DockItem::App(a) = item else { return None };
+            if !a.running() {
+                return None;
+            }
+            let hwnd = if a.windows.contains(&foreground) { foreground } else { *a.windows.first()? };
+            let task = groups.iter().flat_map(|(_, ts)| ts.iter()).find(|t| t.hwnd == hwnd);
+            let title = task_button_title(item, groups, foreground);
+            let minimized = task.is_some_and(|t| t.minimized);
+            let maximized = !minimized && rf_win::dock::winops::is_maximized(hwnd);
+            Some((hwnd, title, minimized, maximized))
+        })
+        .collect()
 }
 
 /// The name a placeholder takes its letter from.
@@ -1538,13 +1586,12 @@ fn task_button_title(item: &DockItem, groups: &[(String, Vec<Task>)], foreground
         .find(|(k, ts)| k == &a.key || ts.iter().any(|t| a.windows.contains(&t.hwnd)))
         .map(|(_, ts)| ts.as_slice());
     let win_title = tasks.and_then(|ts| {
-        let fg = ts.iter().find(|t| t.hwnd == foreground && !t.title.trim().is_empty());
+        let fg = ts.iter().find(|t| t.hwnd == foreground && a.windows.contains(&t.hwnd) && !t.title.trim().is_empty());
         fg.or_else(|| {
             a.windows
                 .iter()
                 .find_map(|h| ts.iter().find(|t| t.hwnd == *h && !t.title.trim().is_empty()))
         })
-        .or_else(|| ts.iter().find(|t| !t.title.trim().is_empty()))
         .map(|t| t.title.trim())
     });
     format_task_title(win_title, &a.name)
@@ -1586,8 +1633,8 @@ impl Render for MiddleIsland {
         let edge = host::dock_edge(cx);
         let vertical = edge == rf_win::dock::layout::DockEdge::Right;
         let top_edge = edge == rf_win::dock::layout::DockEdge::Top;
-        // the One bar with window titles: a row of task buttons in the thin bar, which does not grow (thin.rs)
-        let titles = super::thin::window_titles();
+        // the One bar with window titles or uncombined horizontal individual window buttons: task buttons with window titles
+        let titles = super::thin::window_titles() || (self.uncombined && !vertical);
         // the dock's size factor: the arithmetic below is in dock units, a length is drawn as units times `k`
         let k = env.size;
         let u = move |v: f32| px(v * k);
@@ -1847,18 +1894,24 @@ impl Render for MiddleIsland {
                             .child(plan::initial(&item_name(item)))
                             .into_any_element(),
                     };
-                    let wants = matches!(item, DockItem::App(a) if self.wanting.contains(&a.key));
-                    let badge = match item {
-                        DockItem::App(a) => self.badges.iter().find(|p| p.key == a.key).and_then(|p| {
+                    let bkey = match item {
+                        DockItem::App(a) => Some(model::button_id(a, self.uncombined)),
+                        _ => None,
+                    };
+                    let wants = bkey.as_ref().is_some_and(|k| self.wanting.contains(k));
+                    let badge = bkey.as_ref().and_then(|k| {
+                        self.badges.iter().find(|p| &p.key == k).and_then(|p| {
                             let (k, side) = rf_win::dock::badges::drawn(p.src, icon_side * scale, p.images.len() as u32);
                             p.images.get(k.max(1) as usize - 1).map(|img| (img.clone(), side / scale))
-                        }),
+                        })
+                    });
+                    let hud = match (bkey.as_ref(), &self.vol_hud) {
+                        (Some(k), Some(h)) if &h.key == k => Some(vol_hud_look(h.level)),
                         _ => None,
                     };
-                    let hud = match (item, &self.vol_hud) {
-                        (DockItem::App(a), Some(h)) if h.key == a.key => Some(vol_hud_look(h.level)),
-                        _ => None,
-                    };
+                    let win_minimized = matches!(item, DockItem::App(a) if a.running() && a.windows.iter().all(|h| {
+                        self.last_groups.iter().flat_map(|(_, ts)| ts.iter()).find(|t| t.hwnd == *h).is_some_and(|t| t.minimized)
+                    }));
                     let pressed = self.pressed_ix == Some(ix);
                     // (the dock's own tints, which follow its tone: pressed, the app in front, a running one, a pin)
                     let btn_bg = if pressed {
@@ -1870,6 +1923,7 @@ impl Render for MiddleIsland {
                     } else {
                         gpui::hsla(0., 0., 0., 0.)
                     };
+                    let btn_opacity = if win_minimized && !in_front { opacity * 0.72 } else { opacity };
                     let icon_box = div()
                         .relative()
                         .flex_shrink_0()
@@ -1892,7 +1946,7 @@ impl Render for MiddleIsland {
                         .h(u(plan::TASK_BTN_H))
                         .rounded(u(6.0))
                         .bg(btn_bg)
-                        .opacity(opacity)
+                        .opacity(btn_opacity)
                         .hover(move |s| s.bg(hover_bg))
                         .cursor_pointer()
                         .flex()
@@ -2008,19 +2062,22 @@ impl Render for MiddleIsland {
                         _ => (false, false),
                     };
                     // an app whose window asks for attention (Discord on a message): a dot at the icon's top right, inside its box
-                    let wants = matches!(item, DockItem::App(a) if self.wanting.contains(&a.key));
+                    let bkey = match item {
+                        DockItem::App(a) => Some(model::button_id(a, self.uncombined)),
+                        _ => None,
+                    };
+                    let wants = bkey.as_ref().is_some_and(|k| self.wanting.contains(k));
                     // the badge the app put on its taskbar button (a chat's unread count), at the icon's bottom right as on the taskbar
-                    let badge = match item {
-                        DockItem::App(a) => self.badges.iter().find(|p| p.key == a.key).and_then(|p| {
+                    let badge = bkey.as_ref().and_then(|k| {
+                        self.badges.iter().find(|p| &p.key == k).and_then(|p| {
                             // (a whole multiple of the picture's pixels, at exactly that many device px: no sampling between them)
                             let (k, side) = rf_win::dock::badges::drawn(p.src, w * scale, p.images.len() as u32);
                             p.images.get(k.max(1) as usize - 1).map(|img| (img.clone(), side / scale))
-                        }),
-                        _ => None,
-                    };
+                        })
+                    });
                     // the app's sound level, while the wheel has just been turned over this icon
-                    let hud = match (item, &self.vol_hud) {
-                        (DockItem::App(a), Some(h)) if h.key == a.key => Some(vol_hud_look(h.level)),
+                    let hud = match (bkey.as_ref(), &self.vol_hud) {
+                        (Some(k), Some(h)) if &h.key == k => Some(vol_hud_look(h.level)),
                         _ => None,
                     };
                     // (the pose is `draws`', worked out above: the region was made from it)
@@ -2289,11 +2346,11 @@ fn badge_images(p: &rf_win::trayhost::IconBitmap) -> Option<(u32, Vec<std::sync:
     (!images.is_empty()).then(|| (p.width.max(p.height), images))
 }
 
-fn wanting_attention(items: &[DockItem]) -> Vec<String> {
+fn wanting_attention(items: &[DockItem], uncombined: bool) -> Vec<String> {
     items
         .iter()
         .filter_map(|i| match i {
-            DockItem::App(a) if a.windows.iter().any(|h| rf_win::dock::attention::wants(*h)) => Some(a.key.clone()),
+            DockItem::App(a) if a.windows.iter().any(|h| rf_win::dock::attention::wants(*h)) => Some(model::button_id(a, uncombined)),
             _ => None,
         })
         .collect()
@@ -2748,5 +2805,24 @@ mod tests {
         assert!(host.contains("d.tucked || d.fullscreen"), "away is tucked or full-screen");
         assert!(host.contains("visibility_changed"), "a visibility change re-tells at once");
         assert!(text.contains("pub fn visibility_changed"), "the middle island re-tells on a visibility change");
+    }
+
+    #[test]
+    fn individual_window_buttons_show_each_windows_own_title() {
+        let word = r"c:\apps\winword.exe";
+        let t1 = task(101, "Report.docx", word);
+        let mut t2 = task(102, "Budget.docx - Word", word);
+        t2.minimized = true;
+        let t3 = task(103, "Presentation.pptx", word);
+        let groups = vec![(word.to_string(), vec![t1, t2, t3])];
+        let merged = model::merge(&[], groups.clone(), 101);
+        let mut seen = Vec::new();
+        let expanded = model::expand_windows(merged, &groups, 101, &mut seen);
+        let btns: Vec<&DockItem> = expanded.iter().filter(|i| matches!(i, DockItem::App(_))).collect();
+        assert_eq!(btns.len(), 3);
+        // Even though 101 is foreground, button 102 and 103 MUST display their own window titles, not 101's.
+        assert_eq!(super::task_button_title(btns[0], &groups, 101), "Report.docx - Winword");
+        assert_eq!(super::task_button_title(btns[1], &groups, 101), "Budget.docx - Word - Winword");
+        assert_eq!(super::task_button_title(btns[2], &groups, 101), "Presentation.pptx - Winword");
     }
 }

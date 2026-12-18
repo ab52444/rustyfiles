@@ -161,6 +161,24 @@ fn in_pin_list(landing: Landing, items: &[DockItem], pins: &[PinnedApp]) -> Land
     }
 }
 
+/// Reorders two individual window buttons belonging to the same app inside `seen_windows` without mutating `pins` or `seen_order`.
+/// Returns `true` when the drop was handled as a same-app window reorder.
+pub fn reorder_windows(landing: Landing, items: &[DockItem], seen_windows: &mut Vec<isize>) -> bool {
+    let (from, to) = match landing {
+        Landing::MovePinned { from, to } | Landing::MoveRunning { from, to } => (from, to),
+        _ => return false,
+    };
+    let (Some(DockItem::App(a)), Some(DockItem::App(b))) = (items.get(from), items.get(to)) else { return false };
+    if a.key != b.key || a.windows.len() != 1 || b.windows.len() != 1 {
+        return false;
+    }
+    let (Some(i), Some(j)) = (seen_windows.iter().position(|&h| h == a.windows[0]), seen_windows.iter().position(|&h| h == b.windows[0])) else {
+        return false;
+    };
+    move_item(seen_windows, i, j);
+    true
+}
+
 /// Changes the island's model for a drop: the pin list (`pins`, the pins the island was made from; it may show only some, see
 /// [`pin_places`]) or the remembered order of the running apps (`seen`, the group keys). `items` are the island's items as they were
 /// drawn. False when nothing could be changed (a drop of nothing, an app that cannot be pinned): the model is then as it was.

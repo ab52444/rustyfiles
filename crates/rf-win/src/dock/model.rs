@@ -571,6 +571,69 @@ pub fn keep_order(seen: &mut Vec<String>, groups: Vec<(String, Vec<Task>)>) -> V
     groups
 }
 
+/// Stable per-button identity: when uncombined, distinguishes multiple buttons belonging to the same app by HWND.
+/// When combined (or idle), returns `app.key` unchanged so existing behaviour and caches stay identical.
+pub fn button_id(app: &DockApp, uncombined: bool) -> String {
+    if uncombined && app.windows.len() == 1 {
+        format!("{}#{}", app.key, app.windows[0])
+    } else {
+        app.key.clone()
+    }
+}
+
+/// Expands multi-window `DockItem::App` entries into one individual window button per HWND, preserving stable first-seen window
+/// order (`seen_windows`), app icon/launch/pin identity, and exact per-HWND active state (only the foreground non-minimised HWND is
+/// active). Single-window and idle items pass through unchanged.
+pub fn expand_windows(items: Vec<DockItem>, groups: &[(String, Vec<Task>)], foreground: isize, seen_windows: &mut Vec<isize>) -> Vec<DockItem> {
+    let all_live: Vec<isize> = items
+        .iter()
+        .filter_map(|i| match i {
+            DockItem::App(a) => Some(a.windows.iter().copied()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    seen_windows.retain(|h| all_live.contains(h));
+    for h in &all_live {
+        if !seen_windows.contains(h) {
+            seen_windows.push(*h);
+        }
+    }
+    let is_min = |hwnd: isize| {
+        groups
+            .iter()
+            .flat_map(|(_, ts)| ts.iter())
+            .find(|t| t.hwnd == hwnd)
+            .is_some_and(|t| t.minimized)
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let DockItem::App(app) = item else {
+            out.push(item);
+            continue;
+        };
+        if app.windows.len() <= 1 {
+            out.push(DockItem::App(app));
+            continue;
+        }
+        let mut hwnds = app.windows.clone();
+        hwnds.sort_by_key(|h| seen_windows.iter().position(|s| s == h).unwrap_or(usize::MAX));
+        for hwnd in hwnds {
+            let active = foreground != 0 && hwnd == foreground && !is_min(hwnd);
+            out.push(DockItem::App(DockApp {
+                key: app.key.clone(),
+                name: app.name.clone(),
+                pinned: app.pinned,
+                launch: app.launch.clone(),
+                icon: app.icon.clone(),
+                windows: vec![hwnd],
+                active,
+            }));
+        }
+    }
+    out
+}
+
 /// The `hover` slots of an item list: one per item, icons for apps and places, a separator for the line.
 pub fn slots(items: &[DockItem]) -> Vec<super::hover::Slot> {
     items.iter().map(|i| if matches!(i, DockItem::Separator) { super::hover::Slot::Separator } else { super::hover::Slot::Icon }).collect()
@@ -1147,5 +1210,43 @@ mod tests {
         assert_eq!(Place::TaskManager.open_argument(), "taskmgr");
         assert!(matches!(Place::RecycleBin.icon_source(), IconSource::Shell(_)));
         assert!(matches!(Place::TaskManager.icon_source(), IconSource::File(_)));
+    }
+
+    #[test]
+    fn expand_windows_creates_stable_individual_window_buttons() {
+        let word_exe = r"C:\Program Files\Microsoft Office\WINWORD.EXE";
+        let mut w1 = task(101, word_exe, None);
+        w1.title = "Report.docx - Word".into();
+        let mut w2 = task(102, word_exe, None);
+        w2.title = "Budget.docx - Word".into();
+        w2.minimized = true;
+        let mut w3 = task(103, word_exe, None);
+        w3.title = "Presentation.pptx - Word".into();
+        let groups = vec![(word_exe.to_lowercase(), vec![w1.clone(), w2.clone(), w3.clone()])];
+        let pins = vec![pin("Word", Some(word_exe), None)];
+        let merged = merge(&pins, groups.clone(), 103);
+
+        let mut seen = Vec::new();
+        let expanded = expand_windows(merged, &groups, 103, &mut seen);
+        let word_btns: Vec<&DockApp> = expanded.iter().filter_map(|i| match i { DockItem::App(a) => Some(a), _ => None }).collect();
+        assert_eq!(word_btns.len(), 3);
+        assert_eq!(word_btns.iter().map(|a| a.windows.as_slice()).collect::<Vec<_>>(), vec![&[101][..], &[102][..], &[103][..]]);
+        assert_eq!(word_btns.iter().map(|a| a.active).collect::<Vec<_>>(), vec![false, false, true]);
+        assert!(word_btns.iter().all(|a| a.pinned && a.name == "Word" && a.launch.is_some()));
+        // Distinct button IDs for per-window hover/feedback/badge tracking
+        let ids: Vec<String> = word_btns.iter().map(|a| button_id(a, true)).collect();
+        assert_eq!(ids, vec![format!("{}#101", word_btns[0].key), format!("{}#102", word_btns[0].key), format!("{}#103", word_btns[0].key)]);
+        // Click action targets exact HWND for each button
+        assert_eq!(click_action(&word_btns[0].windows, 103, false), ClickAction::Raise(101));
+        assert_eq!(click_action(&word_btns[1].windows, 102, true), ClickAction::Raise(102));
+        assert_eq!(click_action(&word_btns[2].windows, 103, false), ClickAction::Minimize(103));
+        // Z-order flip (103 moves to front of tasklist) keeps the buttons in stable first-seen order [101, 102, 103]
+        let flipped = vec![(word_exe.to_lowercase(), vec![w3.clone(), w1.clone(), w2.clone()])];
+        let merged2 = merge(&pins, flipped.clone(), 102);
+        let expanded2 = expand_windows(merged2, &flipped, 102, &mut seen);
+        let btns2: Vec<&DockApp> = expanded2.iter().filter_map(|i| match i { DockItem::App(a) => Some(a), _ => None }).collect();
+        assert_eq!(btns2.iter().map(|a| a.windows[0]).collect::<Vec<_>>(), vec![101, 102, 103]);
+        // Minimized foreground window (102) must NOT be marked active
+        assert_eq!(btns2.iter().map(|a| a.active).collect::<Vec<_>>(), vec![false, false, false]);
     }
 }
