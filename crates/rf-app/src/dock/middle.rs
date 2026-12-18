@@ -587,6 +587,15 @@ impl MiddleIsland {
         (host::env_on(self.mon, cx).unit() - self.icon_scale).abs() > 0.001 && !super::host::size_drag_active(cx)
     }
 
+    /// Re-evaluates `CombineWhenFull` grouping after available middle-island room changes (e.g. side island width, resolution, or DPI).
+    pub fn room_changed(&mut self, cx: &mut Context<Self>) {
+        if cx.try_global::<Settings>().is_some_and(|s| s.dock_combine_mode == crate::settings::DockCombineMode::WhenFull) {
+            let groups = self.last_groups.clone();
+            let foreground = self.last_foreground;
+            self.apply(groups, foreground, cx);
+        }
+    }
+
     /// The dock's size was changed in the settings: the icons are asked for again at the size the new unit draws them (the old pictures
     /// stay on show until they arrive, so nothing goes back to a letter), and the next frame is drawn at the new size.
     pub fn size_changed(&mut self, cx: &mut Context<Self>) {
@@ -2851,5 +2860,18 @@ mod tests {
         assert_eq!(super::task_button_title(btns[0], &groups, 101), "Report.docx - Winword");
         assert_eq!(super::task_button_title(btns[1], &groups, 101), "Budget.docx - Word - Winword");
         assert_eq!(super::task_button_title(btns[2], &groups, 101), "Presentation.pptx - Winword");
+    }
+
+    #[test]
+    fn per_monitor_combine_when_full_and_pins_main_only_behave_independently() {
+        use crate::settings::{DockAppsWhere, DockCombineMode};
+        // Primary monitor (wide room = 1400): shows all running apps + idle pins, stays uncombined.
+        // Secondary monitor (narrow room = 320): shows only its own monitor's windows with idle pins dropped, combines when full.
+        assert_eq!(DockAppsWhere::Main.rule_on(true), rf_win::dock::monitors::AppsWhere::Everywhere);
+        assert_eq!(DockAppsWhere::Main.rule_on(false), rf_win::dock::monitors::AppsWhere::WindowMonitor);
+        let (pri_uncombined, pri_full) = plan::should_uncombine(DockCombineMode::WhenFull, false, 700.0, Some(1400.0));
+        let (sec_uncombined, sec_full) = plan::should_uncombine(DockCombineMode::WhenFull, false, 400.0, Some(320.0));
+        assert!(pri_uncombined && !pri_full);
+        assert!(!sec_uncombined && sec_full);
     }
 }

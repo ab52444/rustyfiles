@@ -61,6 +61,8 @@ pub fn subscribe(tx: UnboundedSender<()>) {
         rf_win::dock::badges::on_change(|| on_change(Changes { list: false, titles: false, active: true }));
         // Windows' notification banners stand right above the dock, not where Windows' own margin puts them
         rf_win::dock::toastpos::start();
+        // Refresh per-monitor docks immediately when a window finishes moving to another monitor.
+        rf_win::dock::monitors::watch_moves(|| on_change(Changes { list: true, titles: false, active: false }));
     }
 }
 

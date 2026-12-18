@@ -359,6 +359,77 @@ pub fn panel_request<P: PartialEq, K: PartialEq>(open: Option<(&P, &K)>, want: (
     }
 }
 
+/// Tracks each window's last-seen monitor handle so `EVENT_SYSTEM_MOVESIZEEND` only notifies per-monitor docks when a window
+/// actually moves to another monitor (or moves for the first time before its previous monitor was recorded). Pure.
+#[derive(Default)]
+pub struct MoveTracker {
+    seen: std::collections::HashMap<isize, isize>,
+}
+
+impl MoveTracker {
+    pub fn observe(&mut self, hwnd: isize, monitor: Option<isize>) -> bool {
+        let Some(mon) = monitor else {
+            self.seen.remove(&hwnd);
+            return false;
+        };
+        if self.seen.len() > 256 && !self.seen.contains_key(&hwnd) {
+            self.seen.clear();
+        }
+        match self.seen.insert(hwnd, mon) {
+            Some(prev) => prev != mon,
+            None => true,
+        }
+    }
+}
+
+/// Watches `EVENT_SYSTEM_MOVESIZEEND` on a lightweight background thread and invokes `on_move` whenever a top-level window finishes
+/// moving onto a different monitor so per-monitor docks update immediately after a drag or Win+Shift+Arrow snap.
+pub fn watch_moves(on_move: impl Fn() + Send + Sync + 'static) {
+    use std::sync::{Mutex, OnceLock};
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, EVENT_SYSTEM_MOVESIZEEND, GA_ROOT, GetAncestor, GetMessageW, MSG, OBJID_WINDOW, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    };
+
+    static HOOK_STATE: OnceLock<Mutex<(MoveTracker, Box<dyn Fn() + Send + Sync>)>> = OnceLock::new();
+    if HOOK_STATE.set(Mutex::new((MoveTracker::default(), Box::new(on_move)))).is_err() {
+        return;
+    }
+
+    unsafe extern "system" fn callback(_hook: HWINEVENTHOOK, _event: u32, hwnd: HWND, id_object: i32, id_child: i32, _tid: u32, _time: u32) {
+        if hwnd.0.is_null() || id_object != OBJID_WINDOW.0 || id_child != 0 {
+            return;
+        }
+        // Only top-level windows can appear on the dock.
+        if unsafe { GetAncestor(hwnd, GA_ROOT) } != hwnd {
+            return;
+        }
+        let mon = monitor_of_window(hwnd.0 as isize);
+        let notify = HOOK_STATE.get().is_some_and(|m| {
+            let mut g = m.lock().unwrap_or_else(|p| p.into_inner());
+            if g.0.observe(hwnd.0 as isize, mon) {
+                (g.1)();
+                true
+            } else {
+                false
+            }
+        });
+        let _ = notify;
+    }
+
+    let _ = std::thread::Builder::new().name("dock-mon-move".into()).spawn(move || unsafe {
+        let hook = SetWinEventHook(EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND, None, Some(callback), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        if hook.0.is_null() {
+            return;
+        }
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            DispatchMessageW(&msg);
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -730,5 +801,72 @@ mod tests {
         // another panel, on either monitor: the ordinary hand-over (open; the open one closes)
         assert_eq!(panel_request(Some((&"start", &0)), (&"calendar", &0)), PanelAction::Open);
         assert_eq!(panel_request(Some((&"start", &0)), (&"calendar", &1)), PanelAction::Open);
+    }
+
+    #[test]
+    fn move_tracker_notifies_only_on_monitor_transitions() {
+        let mut tr = MoveTracker::default();
+        // First observed move for a window notifies (prior monitor unknown).
+        assert!(tr.observe(101, Some(1)));
+        // Dragging again on the same monitor is ignored (no redundant dock refresh).
+        assert!(!tr.observe(101, Some(1)));
+        // Moving to monitor 2 notifies immediately.
+        assert!(tr.observe(101, Some(2)));
+        assert!(!tr.observe(101, Some(2)));
+        // Moving back to monitor 1 notifies immediately.
+        assert!(tr.observe(101, Some(1)));
+        // Closed/invalid window clears tracking cleanly without notifying.
+        assert!(!tr.observe(101, None));
+    }
+
+    #[test]
+    fn multi_monitor_window_distribution_and_mixed_dpi_top_dock() {
+        use super::super::layout::{DockEdge, MARGIN_BOTTOM, MIDDLE_HEIGHT, Rect, Widths, islands_sized_on_edge, px};
+        use super::super::model;
+        use crate::tasklist::Task;
+
+        let mk = |hwnd: isize, title: &str| Task {
+            hwnd,
+            title: title.into(),
+            pid: 42,
+            exe: Some(std::path::PathBuf::from(r"C:\Office\WINWORD.EXE")),
+            app_id: None,
+            minimized: false,
+            relaunch: None,
+        };
+        let groups = vec![("c:\\office\\winword.exe".to_string(), vec![mk(1, "Report.docx"), mk(2, "Budget.docx"), mk(3, "Slides.pptx")])];
+        // Monitor 1 holds windows 1 & 2; Monitor 2 holds window 3.
+        let mut mon_of = std::collections::HashMap::from([(1isize, 100isize), (2, 100), (3, 200)]);
+
+        let m1_groups = filter_groups(AppsWhere::WindowMonitor, 100, groups.clone(), |t| mon_of.get(&t.hwnd).copied());
+        let m2_groups = filter_groups(AppsWhere::WindowMonitor, 200, groups.clone(), |t| mon_of.get(&t.hwnd).copied());
+        let mut s1 = Vec::new();
+        let mut s2 = Vec::new();
+        let b1 = model::expand_windows(model::merge(&[], m1_groups.clone(), 1), &m1_groups, 1, &mut s1);
+        let b2 = model::expand_windows(model::merge(&[], m2_groups.clone(), 1), &m2_groups, 1, &mut s2);
+        let hwnds = |items: &[model::DockItem]| -> Vec<isize> {
+            items.iter().filter_map(|i| match i { model::DockItem::App(a) => a.windows.first().copied(), _ => None }).collect()
+        };
+        assert_eq!(hwnds(&b1), vec![1, 2]);
+        assert_eq!(hwnds(&b2), vec![3]);
+
+        // Move window 2 from Monitor 1 (100) to Monitor 2 (200).
+        mon_of.insert(2, 200);
+        let m1_after = filter_groups(AppsWhere::WindowMonitor, 100, groups.clone(), |t| mon_of.get(&t.hwnd).copied());
+        let m2_after = filter_groups(AppsWhere::WindowMonitor, 200, groups.clone(), |t| mon_of.get(&t.hwnd).copied());
+        assert_eq!(hwnds(&model::expand_windows(model::merge(&[], m1_after.clone(), 2), &m1_after, 2, &mut s1)), vec![1]);
+        assert_eq!(hwnds(&model::expand_windows(model::merge(&[], m2_after.clone(), 2), &m2_after, 2, &mut s2)), vec![3, 2]);
+
+        // Mixed-DPI Top Dock: 1080p @ 1.0 primary + 1440p @ 1.5 secondary stacked above.
+        let w = Widths { left: 260.0, middle: 500.0, right: 200.0 };
+        let pri = Rect::new(0, 0, 1920, 1080);
+        let sec = Rect::new(0, -1440, 2560, 0);
+        let p_isl = islands_sized_on_edge(pri, 1.0, 1.0, w, false, DockEdge::Top, false, None);
+        let s_isl = islands_sized_on_edge(sec, 1.5, 1.5, w, false, DockEdge::Top, false, None);
+        assert_eq!(p_isl.middle.top, px(MARGIN_BOTTOM, 1.0));
+        assert_eq!(p_isl.middle.height(), px(MIDDLE_HEIGHT, 1.0));
+        assert_eq!(s_isl.middle.top, sec.top + px(MARGIN_BOTTOM, 1.5));
+        assert_eq!(s_isl.middle.height(), px(MIDDLE_HEIGHT, 1.5));
+        assert!(pri.covers(&p_isl.middle) && sec.covers(&s_isl.middle));
     }
 }

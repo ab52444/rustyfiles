@@ -957,7 +957,15 @@ pub fn set_width(mon: MonId, kind: Kind, width: f32, cx: &mut App) -> bool {
         return true;
     }
     *slot = width;
+    let notify_middle = if kind != Kind::Middle { dock.middle.clone() } else { None };
     request_layout(cx);
+    if let Some(middle) = notify_middle
+        && cx.try_global::<Settings>().is_some_and(|s| s.dock_combine_mode == crate::settings::DockCombineMode::WhenFull)
+    {
+        cx.defer(move |cx| {
+            let _ = middle.update(cx, |v, cx| v.room_changed(cx));
+        });
+    }
     true
 }
 
