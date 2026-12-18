@@ -262,8 +262,12 @@ pub fn rect_for(form: Form, kind: Option<Kind>, anchor: Rect, unit: f32, full_sc
 
 /// [`rect_for`] with the compact width given (from [`content_width`]).
 pub fn rect_sized(form: Form, kind: Kind, compact_w: f32, anchor: Rect, unit: f32, full_screen: bool) -> Rect {
+    rect_sized_on(form, kind, compact_w, anchor, unit, full_screen, false)
+}
+
+/// [`rect_sized`] with `top_edge`: when docked at the top edge (and not full screen), opens centred below `anchor.bottom + GAP`.
+pub fn rect_sized_on(form: Form, kind: Kind, compact_w: f32, anchor: Rect, unit: f32, full_screen: bool, top_edge: bool) -> Rect {
     let px = |v: f32| (v * unit).round() as i32;
-    let bottom = if full_screen { anchor.bottom - px(FULL_SCREEN_LIFT) } else { anchor.top - px(GAP) };
     let (w, h) = match form {
         Form::Hidden => (px(compact_w), 0),
         Form::Compact => (px(compact_w), px(COMPACT_H)),
@@ -272,7 +276,13 @@ pub fn rect_sized(form: Form, kind: Kind, compact_w: f32, anchor: Rect, unit: f3
     };
     let centre = (anchor.left + anchor.right) / 2;
     let left = centre - w / 2;
-    Rect::new(left, bottom - h, left + w, bottom)
+    if top_edge && !full_screen {
+        let top = anchor.bottom + px(GAP);
+        Rect::new(left, top, left + w, top + h)
+    } else {
+        let bottom = if full_screen { anchor.bottom - px(FULL_SCREEN_LIFT) } else { anchor.top - px(GAP) };
+        Rect::new(left, bottom - h, left + w, bottom)
+    }
 }
 
 /// The monitor HyperIsland shows on: the one that holds the centre of the window in front (the user is looking there), else the
@@ -429,5 +439,17 @@ mod tests {
         let a = rect_for(Form::Compact, Some(Kind::Volume), mid, 1.0, false);
         let b = rect_for(Form::CompactAndMinimal, Some(Kind::Volume), mid, 1.0, false);
         assert_eq!(b.width(), a.width() + 8 + 36);
+    }
+
+    #[test]
+    fn on_top_dock_hyperisland_opens_centred_below_middle_island() {
+        let mid = Rect::new(800, 4, 1760, 76);
+        let r = rect_sized_on(Form::Compact, Kind::Volume, compact_width(Kind::Volume), mid, 1.0, false, true);
+        assert_eq!(r.top, mid.bottom + 8);
+        assert_eq!(r.height(), 36);
+        assert_eq!((r.left + r.right) / 2, (mid.left + mid.right) / 2);
+        let h = rect_sized_on(Form::Hidden, Kind::Volume, compact_width(Kind::Volume), mid, 1.0, false, true);
+        assert_eq!(h.height(), 0);
+        assert_eq!(h.top, mid.bottom + 8);
     }
 }

@@ -218,6 +218,17 @@ pub fn rect(anchor_center_x: i32, anchor_top: i32, anchor_bottom: i32, size: (f3
     Rect::from_xywh(left, top, w, h)
 }
 
+/// Mirror of [`rect`] for a top dock: prefers placing the tip below `anchor_bottom`, falling back above only if there is no room below.
+pub fn rect_below(anchor_center_x: i32, anchor_top: i32, anchor_bottom: i32, size: (f32, f32), scale: f32, work: Rect) -> Rect {
+    let w = px(size.0, scale).clamp(1, work.width().max(1));
+    let h = px(size.1, scale).clamp(1, work.height().max(1));
+    let gap = px(GAP, scale);
+    let below = anchor_bottom + gap;
+    let top = if below + h <= work.bottom { below } else { (anchor_top - gap - h).max(work.top) };
+    let left = (anchor_center_x - w / 2).clamp(work.left, (work.right - w).max(work.left));
+    Rect::from_xywh(left, top, w, h)
+}
+
 /// Whether the pointer (`cursor`, device px, screen coordinates) is off the icon the open tip belongs to. The toolkit's own hover events
 /// do not say when the pointer leaves the island's window altogether (Windows sends no last move), so the app asks this now and then
 /// while a tip is open.
@@ -404,5 +415,14 @@ mod tests {
         assert!(!pointer_off((2210, 1350), icon));
         assert!(pointer_off((2224, 1350), icon));
         assert!(pointer_off((2210, 1380), icon));
+    }
+
+    #[test]
+    fn top_dock_tip_prefers_below_even_when_floating() {
+        let work = Rect::new(0, 0, 1920, 1080);
+        // Floating top dock with room above: rect_below still opens underneath the bar.
+        let r = rect_below(1700, 40, 88, (120.0, 28.0), 1.0, work);
+        assert_eq!(r.top, 88 + 8);
+        assert!(work.covers(&r));
     }
 }

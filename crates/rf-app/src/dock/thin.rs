@@ -83,9 +83,9 @@ pub fn window_titles() -> bool {
     TITLES.load(Ordering::Relaxed)
 }
 
-/// What `TITLES` is for these settings: the switch, the One bar style, a dock at the bottom.
+/// What `TITLES` is for these settings: the switch, the One bar style, a horizontal dock (bottom or top).
 pub fn titles_wanted(s: &Settings) -> bool {
-    s.dock_window_titles && s.dock_backdrop_always && s.dock_maximized_backdrop.is_on() && s.dock_position == crate::settings::DockPosition::Bottom
+    s.dock_window_titles && s.dock_backdrop_always && s.dock_maximized_backdrop.is_on() && s.dock_position != crate::settings::DockPosition::Right
 }
 
 /// Called with the settings before the islands lay themselves out (the dock's start and each reading of the file).

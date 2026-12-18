@@ -173,11 +173,12 @@ pub fn apply(event: Event, cx: &mut App) {
     refresh(cx);
 }
 
-/// The small pill on the island's top edge (or the monitor's bottom) the capsule grows out of and shrinks back into.
-fn seed_of(target: Rect, scale: f32) -> Rect {
+/// The small pill on the island's inner edge (top edge for a top dock, bottom edge otherwise) the capsule grows out of and shrinks back into.
+fn seed_of(target: Rect, scale: f32, top_edge: bool) -> Rect {
     let w = (44.0 * scale).round() as i32;
     let cx = (target.left + target.right) / 2;
-    Rect::new(cx - w / 2, target.bottom, cx - w / 2 + w, target.bottom)
+    let y = if top_edge { target.top } else { target.bottom };
+    Rect::new(cx - w / 2, y, cx - w / 2 + w, y)
 }
 
 /// Shows what the model says: rises, changes size, or shrinks back.
@@ -217,17 +218,22 @@ fn refresh(cx: &mut App) {
         let Some(glass) = host::visible_glass_rect(Kind::Middle, cx) else { return };
         glass
     };
-    let target = rules::rect_sized(form, a.kind(), rules::content_width(&a), anchor, scale, full_screen);
-    // the window: centred on the capsule's place, as large as the largest capsule, standing on the same bottom edge
+    let top_edge = !full_screen && host::dock_edge(cx) == rf_win::dock::layout::DockEdge::Top;
+    let target = rules::rect_sized_on(form, a.kind(), rules::content_width(&a), anchor, scale, full_screen, top_edge);
+    // the window: centred on the capsule's place, as large as the largest capsule, standing on the inner edge
     let (fw, fh) = frame_size();
     let (fw, fh) = ((fw * scale).round() as i32, (fh * scale).round() as i32);
     let mid = (target.left + target.right) / 2;
-    let frame = Rect::new(mid - fw / 2, target.bottom - fh, mid - fw / 2 + fw, target.bottom);
+    let frame = if top_edge {
+        Rect::new(mid - fw / 2, target.top, mid - fw / 2 + fw, target.top + fh)
+    } else {
+        Rect::new(mid - fw / 2, target.bottom - fh, mid - fw / 2 + fw, target.bottom)
+    };
     let animate = crate::settings::animations();
     let Some(h) = hyper_mut(cx) else { return };
     let moved = h.mon.is_some_and(|m| m != mon);
     let rising = !shown || moved || closing;
-    let from = if rising && !(closing && !moved) { seed_of(target, scale) } else { h.motion.at(now) };
+    let from = if rising && !(closing && !moved) { seed_of(target, scale, top_edge) } else { h.motion.at(now) };
     h.motion = if animate { Motion::new(from, target, now) } else { Motion::instant(from, target) };
     let place = h.frame != frame || !shown || moved;
     h.frame = frame;
@@ -262,9 +268,10 @@ fn refresh(cx: &mut App) {
 fn close(cx: &mut App) {
     let now = backdrop::now_ms();
     let animate = crate::settings::animations();
+    let top_edge = host::dock_edge(cx) == rf_win::dock::layout::DockEdge::Top && !host::is_fullscreen(cx);
     let Some(h) = hyper_mut(cx) else { return };
     let from = h.motion.at(now);
-    let seed = seed_of(from, h.scale);
+    let seed = seed_of(from, h.scale, top_edge);
     h.motion = if animate { Motion::new(from, seed, now) } else { Motion::instant(from, seed) };
     h.closing = true;
     h.timer = None;

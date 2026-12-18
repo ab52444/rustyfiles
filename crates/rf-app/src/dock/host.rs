@@ -2020,16 +2020,24 @@ fn island_windows(dock: &Dock) -> Vec<(isize, Rect)> {
 }
 
 /// How far a slide has moved the islands at `p` (0 up, 1 away), device px: at 1 all of them are past the screen's edge. Along y for
-/// a dock at the bottom, along x for one at the right.
+/// a dock at the bottom or top, along x for one at the right.
 fn slide_offset(edge: DockEdge, screen: Rect, wins: &[(isize, Rect)], p: f32) -> (i32, i32) {
     let far = wins
         .iter()
-        .map(|(_, r)| if edge == DockEdge::Right { screen.right - r.left } else { screen.bottom - r.top })
+        .map(|(_, r)| match edge {
+            DockEdge::Bottom => screen.bottom - r.top,
+            DockEdge::Top => r.bottom - screen.top,
+            DockEdge::Right => screen.right - r.left,
+        })
         .max()
         .unwrap_or(0)
         .max(0);
     let d = (far as f32 * p.clamp(0.0, 1.0)).round() as i32;
-    if edge == DockEdge::Right { (d, 0) } else { (0, d) }
+    match edge {
+        DockEdge::Bottom => (0, d),
+        DockEdge::Top => (0, -d),
+        DockEdge::Right => (d, 0),
+    }
 }
 
 /// Whether sliding all the way would put an island on another monitor (`others`): past this dock's edge there is no void to
@@ -3243,6 +3251,9 @@ mod tests {
         assert_eq!(slide_offset(DockEdge::Bottom, screen, &wins, 1.0), (0, 93));
         assert_eq!(slide_offset(DockEdge::Bottom, screen, &wins, 0.0), (0, 0));
         assert_eq!(slide_offset(DockEdge::Right, screen, &wins, 1.0), (2550, 0));
+        let top_wins = [(1, Rect::new(10, 4, 300, 60)), (2, Rect::new(900, 4, 1600, 110))];
+        assert_eq!(slide_offset(DockEdge::Top, screen, &top_wins, 1.0), (0, -110));
+        assert_eq!(slide_offset(DockEdge::Top, screen, &top_wins, 0.0), (0, 0));
         // down starts slowly, up arrives slowly; each ends where the other begins
         for down in [true, false] {
             assert_eq!(slide_progress(down, 0.0), if down { 0.0 } else { 1.0 });
@@ -3272,6 +3283,11 @@ mod tests {
         let side = [(1, Rect::new(2470, 10, 2552, 300))];
         assert!(slide_enters_other(DockEdge::Right, left, &side, &[Rect::new(2560, 0, 5120, 1440)]));
         assert!(!slide_enters_other(DockEdge::Right, left, &side, &[Rect::new(0, 1440, 2560, 2880)]));
+        // the same at the top edge: a monitor stacked above blocks, one below does not
+        let lower = Rect::new(0, 0, 3440, 1440);
+        let top = [(1, Rect::new(1, 0, 661, 80)), (2, Rect::new(1408, 0, 2034, 110))];
+        assert!(slide_enters_other(DockEdge::Top, lower, &top, &[upper]));
+        assert!(!slide_enters_other(DockEdge::Top, lower, &top, &[Rect::new(0, 1440, 3440, 2880)]));
     }
 
     #[test]

@@ -375,6 +375,7 @@ pub const DOCK_WINDOW_TITLE_SIZE: u8 = 12;
 pub enum DockPosition {
     #[default]
     Bottom,
+    Top,
     Right,
 }
 
@@ -382,6 +383,7 @@ impl DockPosition {
     pub fn edge(self) -> rf_win::dock::layout::DockEdge {
         match self {
             Self::Bottom => rf_win::dock::layout::DockEdge::Bottom,
+            Self::Top => rf_win::dock::layout::DockEdge::Top,
             Self::Right => rf_win::dock::layout::DockEdge::Right,
         }
     }
@@ -4486,6 +4488,10 @@ dock_own_notifications = 3
         assert_eq!(back.dock_start_icon, "custom-start.png");
         assert_eq!(back.dock_position, DockPosition::Right);
         assert_eq!(back.dock_position.edge(), rf_win::dock::layout::DockEdge::Right);
+        let top = Settings { dock_position: DockPosition::Top, ..Default::default() };
+        let top_back = Settings::parse_lenient(&toml::to_string_pretty(&top).unwrap()).unwrap();
+        assert_eq!(top_back.dock_position, DockPosition::Top);
+        assert_eq!(top_back.dock_position.edge(), rf_win::dock::layout::DockEdge::Top);
         assert_eq!(Settings::default().dock_maximized_backdrop, super::DockMaximizedBackdrop::Off);
         assert!(!Settings::default().dock_backdrop_always);
         assert!(!super::DockMaximizedBackdrop::Off.is_on());
