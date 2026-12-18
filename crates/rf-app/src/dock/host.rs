@@ -126,6 +126,8 @@ pub struct Prefs {
     pub opaque: bool,
     /// The One bar's task buttons with window titles (`thin::titles_wanted`): the middle islands lay their items out again.
     pub window_titles: bool,
+    /// Window button grouping mode (`Always`, `WhenFull`, `Never`): the middle islands rebuild when changed.
+    pub combine_mode: crate::settings::DockCombineMode,
     /// Optional island opacity override (`0..=100`, `None` = shipped defaults).
     pub opacity: Option<u8>,
     /// The One bar follows the app's theme ([`follows_app_theme`]): the bar, its islands and the dock's panels take its palette.
@@ -175,6 +177,7 @@ impl Prefs {
             autohide: s.dock_autohide,
             opaque: s.dock_opaque || s.dock_performance,
             window_titles: super::thin::titles_wanted(s),
+            combine_mode: s.dock_combine_mode,
             opacity: s.dock_opacity.map(|v| v.min(100)),
             app_theme,
             theme_solid: app_theme
@@ -231,7 +234,7 @@ pub fn changes(old: &Prefs, new: &Prefs) -> Changes {
         city: old.city != new.city || old.location != new.location,
         size: old.size != new.size || old.position != new.position,
         monitors: old.all_monitors != new.all_monitors,
-        apps: old.apps_where != new.apps_where || old.pins_left != new.pins_left || old.pins_main_only != new.pins_main_only || old.window_titles != new.window_titles,
+        apps: old.apps_where != new.apps_where || old.pins_left != new.pins_left || old.pins_main_only != new.pins_main_only || old.window_titles != new.window_titles || old.combine_mode != new.combine_mode,
         // (a new corner radius: the islands' windows take new regions and their glass new corners, as when their height changes)
         side: old.side_tall != new.side_tall || old.radius != new.radius || old.position != new.position || old.apps_left != new.apps_left || old.left_centre != new.left_centre,
         side_size: old.side_same != new.side_same || old.side_size != new.side_size,
@@ -677,6 +680,18 @@ pub fn home_work(cx: &App) -> Option<(f32, Rect)> {
 /// `None` before a layout.
 pub fn dock_unit_on(mon: MonId, cx: &App) -> Option<f32> {
     cx.try_global::<Host>()?.dock(mon)?.geo.map(|g| g.unit)
+}
+
+/// Available along-edge room for `mon`'s middle island between the left and right islands (in dock units), for `CombineWhenFull`.
+pub fn middle_room_on(mon: MonId, cx: &App) -> Option<f32> {
+    let host = cx.try_global::<Host>()?;
+    let geo = host.dock(mon)?.geo?;
+    let edge = host.prefs.position;
+    let left = layout::edge_axes(geo.islands.left, edge);
+    let right = layout::edge_axes(geo.islands.right, edge);
+    let gap = layout::px(layout::MIN_GAP, geo.unit);
+    let room_px = ((right.left - gap) - (left.right + gap)).max(0);
+    Some(room_px as f32 / geo.unit.max(0.01))
 }
 
 /// Device px per side-island dock unit on the active monitor (equal to `unit` when `dock_side_same` is on).
@@ -3240,7 +3255,7 @@ mod tests {
     }
 
     fn prefs(reserve: bool, city: &str) -> Prefs {
-        Prefs { reserve, maximized_backdrop: Default::default(), backdrop_always: false, hide_maximized: false, position: rf_win::dock::layout::DockEdge::Bottom, city: city.into(), location: false, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, pins_left: false, apps_left: false, left_centre: None, side_tall: false, side_same: true, side_size: 100, status: Default::default(), search: Default::default(), start_main_only: false, autohide: false, opaque: false, window_titles: false, opacity: None, app_theme: false, theme_solid: false, popup_no_glass: false, radius: 24, magnify: crate::settings::DockMagnify::Full, text_color: None, pins_main_only: false }
+        Prefs { reserve, maximized_backdrop: Default::default(), backdrop_always: false, hide_maximized: false, position: rf_win::dock::layout::DockEdge::Bottom, city: city.into(), location: false, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, pins_left: false, apps_left: false, left_centre: None, side_tall: false, side_same: true, side_size: 100, status: Default::default(), search: Default::default(), start_main_only: false, autohide: false, opaque: false, window_titles: false, combine_mode: crate::settings::DockCombineMode::Always, opacity: None, app_theme: false, theme_solid: false, popup_no_glass: false, radius: 24, magnify: crate::settings::DockMagnify::Full, text_color: None, pins_main_only: false }
     }
 
     #[test]

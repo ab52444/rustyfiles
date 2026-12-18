@@ -389,6 +389,41 @@ pub fn task_width_at_rest(slots: &[Slot], running_per_slot: &[bool]) -> f32 {
     rf_win::dock::layout::middle_width(&task_widths(slots, running_per_slot), slots.iter().filter(|s| **s == Slot::Separator).count())
 }
 
+/// Hysteresis margin (dock units) for `DockCombineMode::WhenFull`: once the dock combines due to running out of space, it waits
+/// until the uncombined layout fits with at least this much spare room before uncombining again, preventing layout flickering.
+pub const COMBINE_HYSTERESIS: f32 = 48.0;
+
+/// Decides whether the dock should show individual window buttons (`uncombined`) and updates the per-monitor hysteresis flag
+/// (`combined_full`) for `DockCombineMode::WhenFull`. Pure.
+pub fn should_uncombine(
+    mode: crate::settings::DockCombineMode,
+    combined_full: bool,
+    expanded_width: f32,
+    available_room: Option<f32>,
+) -> (bool, bool) {
+    use crate::settings::DockCombineMode;
+    match mode {
+        DockCombineMode::Always => (false, false),
+        DockCombineMode::Never => (true, false),
+        DockCombineMode::WhenFull => match available_room {
+            None => (!combined_full, combined_full),
+            Some(room) => {
+                if !combined_full {
+                    if expanded_width > room {
+                        (false, true)
+                    } else {
+                        (true, false)
+                    }
+                } else if expanded_width + COMBINE_HYSTERESIS <= room {
+                    (true, false)
+                } else {
+                    (false, true)
+                }
+            }
+        },
+    }
+}
+
 /// Where each task button lies at rest in an island `width` wide; `magnify::fit` shrinks them in proportion when the room is short.
 pub fn task_rest_layout(slots: &[Slot], running_per_slot: &[bool], width: f32) -> Vec<(f32, f32)> {
     magnify::fit(slots, &task_widths(slots, running_per_slot), width)
@@ -1103,5 +1138,26 @@ mod search_setting_tests {
         assert_eq!(icon - none, LOGO_GAP + SEARCH_BUTTON);
         assert_eq!(left_width_with(None, None, None), SIDE_PAD + LOGO + SIDE_PAD, "the logo alone");
         assert_eq!(left_width_with(Some(Search::Field), Some("12°"), None), SEARCH_LEFT + SEARCH_W + WEATHER_GAP + weather_width_lines("12°", None) + SIDE_PAD);
+    }
+
+    #[test]
+    fn combine_mode_planner_respects_all_three_modes_and_hysteresis() {
+        use crate::settings::DockCombineMode;
+        // Always: always combined regardless of room
+        assert_eq!(should_uncombine(DockCombineMode::Always, false, 300.0, Some(2000.0)), (false, false));
+        // Never: always uncombined even when overflowing
+        assert_eq!(should_uncombine(DockCombineMode::Never, true, 3000.0, Some(1000.0)), (true, false));
+        // WhenFull: stays uncombined while fitting
+        assert_eq!(should_uncombine(DockCombineMode::WhenFull, false, 800.0, Some(1000.0)), (true, false));
+        // Crosses full threshold -> combines
+        assert_eq!(should_uncombine(DockCombineMode::WhenFull, false, 1020.0, Some(1000.0)), (false, true));
+        // Small fluctuations right below threshold stay combined due to hysteresis (no flicker!)
+        assert_eq!(should_uncombine(DockCombineMode::WhenFull, true, 990.0, Some(1000.0)), (false, true));
+        assert_eq!(should_uncombine(DockCombineMode::WhenFull, true, 960.0, Some(1000.0)), (false, true));
+        // Uncombines cleanly once spare room reaches COMBINE_HYSTERESIS
+        assert_eq!(should_uncombine(DockCombineMode::WhenFull, true, 1000.0 - COMBINE_HYSTERESIS, Some(1000.0)), (true, false));
+        // Resolution / DPI shrink triggers combine; widening beyond hysteresis uncombines
+        assert_eq!(should_uncombine(DockCombineMode::WhenFull, false, 800.0, Some(700.0)), (false, true));
+        assert_eq!(should_uncombine(DockCombineMode::WhenFull, true, 800.0, Some(860.0)), (true, false));
     }
 }

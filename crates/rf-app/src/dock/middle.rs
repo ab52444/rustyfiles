@@ -204,6 +204,8 @@ pub struct MiddleIsland {
     seen_windows: Vec<isize>,
     /// Whether this dock currently renders uncombined individual window buttons.
     uncombined: bool,
+    /// Per-monitor hysteresis latch for `DockCombineMode::WhenFull` (prevents oscillation near the space boundary).
+    combined_full: bool,
     /// Cached per-button `(hwnd, title, minimized, maximized)` snapshot when titles or individual buttons are active.
     last_win_meta: Vec<(isize, String, bool, bool)>,
     /// What the icons do after a click: the bounce of a start with its pulsing mark, the pulse of a window brought forward, the dip of a
@@ -321,6 +323,7 @@ impl MiddleIsland {
             last_vh: 0.0,
             seen_windows: Vec::new(),
             uncombined: false,
+            combined_full: false,
             last_win_meta: Vec::new(),
             feedback: feedback::Feedback::default(),
             feel_keys: Vec::new(),
@@ -479,9 +482,27 @@ impl MiddleIsland {
             items.retain(|i| !matches!(i, DockItem::App(a) if !a.pinned && !a.running() && left.iter().any(|l| l.key == a.key || l.launch == a.launch)));
         }
         left.extend(split_idle_pins(&mut items, self.mon.is_home(), pins_left, pins_main_only));
-        let uncombined = self.uncombined;
+        let mode = cx.try_global::<Settings>().map_or(crate::settings::DockCombineMode::Always, |s| s.dock_combine_mode);
+        let vertical = host::vertical(cx);
+        let expanded_width = if mode == crate::settings::DockCombineMode::WhenFull {
+            let mut probe_seen = self.seen_windows.clone();
+            let expanded = model::expand_windows(items.clone(), &self.last_groups, foreground, &mut probe_seen);
+            let slots = model::slots(&expanded);
+            if vertical {
+                plan::middle_width_at_rest(icon_count(&slots), slots.iter().filter(|s| **s == Slot::Separator).count())
+            } else {
+                let running: Vec<bool> = expanded.iter().map(|it| matches!(it, DockItem::App(a) if a.running())).collect();
+                plan::task_width_at_rest(&slots, &running)
+            }
+        } else {
+            0.0
+        };
+        let (uncombined, next_full) = plan::should_uncombine(mode, self.combined_full, expanded_width, host::middle_room_on(self.mon, cx));
+        let uncombined_changed = uncombined != self.uncombined;
+        self.combined_full = next_full;
+        self.uncombined = uncombined;
+        super::task_feed::set_watch_titles(mode != crate::settings::DockCombineMode::Always);
         if uncombined {
-            super::task_feed::set_watch_titles(true);
             items = model::expand_windows(items, &self.last_groups, foreground, &mut self.seen_windows);
         }
         self.set_left_pins(left, cx);
@@ -496,11 +517,11 @@ impl MiddleIsland {
         };
         let meta_changed = win_meta != self.last_win_meta;
         self.last_win_meta = win_meta;
-        if (attention_changed || badges_changed || meta_changed) && items == self.items {
+        if (attention_changed || badges_changed || meta_changed) && !uncombined_changed && items == self.items {
             cx.notify();
             return;
         }
-        if items == self.items {
+        if items == self.items && !uncombined_changed {
             // Most task-list events change nothing the island shows (a window that only moved, was shown again, took the focus within
             // the same app: 26 of 28 refreshes in a minute of ordinary use). Every `notify` asks for a frame, and a frame keeps the
             // vsync thread following the display for a second, so repainting for nothing means dozens of wake-ups a second in a
@@ -570,7 +591,13 @@ impl MiddleIsland {
     /// stay on show until they arrive, so nothing goes back to a letter), and the next frame is drawn at the new size.
     pub fn size_changed(&mut self, cx: &mut Context<Self>) {
         self.load_icons(cx);
-        cx.notify();
+        if cx.try_global::<Settings>().is_some_and(|s| s.dock_combine_mode == crate::settings::DockCombineMode::WhenFull) {
+            let groups = self.last_groups.clone();
+            let foreground = self.last_foreground;
+            self.apply(groups, foreground, cx);
+        } else {
+            cx.notify();
+        }
     }
 
     /// The dock came back up or went away (auto-hide or a full-screen program): the minimize targets follow at once, without waiting

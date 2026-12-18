@@ -389,6 +389,19 @@ impl DockPosition {
     }
 }
 
+/// Settings -> Dock: how multiple windows of the same application are grouped on the dock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DockCombineMode {
+    /// One button per application group (existing default behaviour).
+    #[default]
+    Always,
+    /// Show individual window buttons while enough dock space is available, combining when full.
+    WhenFull,
+    /// Every running window keeps its own individual dock button.
+    Never,
+}
+
 /// Settings -> Dock: which dock shows which running app when there is a dock on every monitor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -2063,6 +2076,8 @@ pub struct Settings {
     pub dock_all_monitors: bool,
     /// With a dock on every monitor: whether every dock shows every running app, or an app only where its window is.
     pub dock_apps_where: DockAppsWhere,
+    /// How multiple windows of the same app are grouped on the dock (`Always` default, `WhenFull`, or `Never`).
+    pub dock_combine_mode: DockCombineMode,
     /// With a dock on every monitor: keep idle pinned apps on the main screen's dock only; other screens' docks show only running
     /// apps (issue 1644). Off by default.
     pub dock_pins_main_only: bool,
@@ -2620,6 +2635,7 @@ impl Default for Settings {
             dock_size: Default::default(),
             dock_all_monitors: true,
             dock_apps_where: DockAppsWhere::All,
+            dock_combine_mode: DockCombineMode::Always,
             dock_pins_main_only: false,
             // (the parts' own values: true, so the one switch `dock_enabled` brings them all; see `dock/parts.rs`)
             shell_desktop_cover: true,
@@ -4492,6 +4508,12 @@ dock_own_notifications = 3
         let top_back = Settings::parse_lenient(&toml::to_string_pretty(&top).unwrap()).unwrap();
         assert_eq!(top_back.dock_position, DockPosition::Top);
         assert_eq!(top_back.dock_position.edge(), rf_win::dock::layout::DockEdge::Top);
+        assert_eq!(Settings::default().dock_combine_mode, super::DockCombineMode::Always);
+        for mode in [super::DockCombineMode::Always, super::DockCombineMode::WhenFull, super::DockCombineMode::Never] {
+            let cm = Settings { dock_combine_mode: mode, ..Default::default() };
+            let cm_back = Settings::parse_lenient(&toml::to_string_pretty(&cm).unwrap()).unwrap();
+            assert_eq!(cm_back.dock_combine_mode, mode);
+        }
         assert_eq!(Settings::default().dock_maximized_backdrop, super::DockMaximizedBackdrop::Off);
         assert!(!Settings::default().dock_backdrop_always);
         assert!(!super::DockMaximizedBackdrop::Off.is_on());
