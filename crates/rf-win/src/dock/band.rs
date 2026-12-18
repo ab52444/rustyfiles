@@ -268,6 +268,33 @@ mod tests {
         assert!(!band.registered());
     }
 
+    #[test]
+    fn the_top_edge_reservation_uses_screen_coordinates_and_releases() {
+        struct TopBar(Fake);
+
+        impl AppBarCalls for TopBar {
+            fn register(&mut self) -> bool { self.0.register() }
+            fn query(&mut self, rc: Rect) -> Rect {
+                edge_axes(self.0.query(edge_axes(rc, DockEdge::Top)), DockEdge::Top)
+            }
+            fn set_pos(&mut self, rc: Rect) {
+                self.0.set_pos(edge_axes(rc, DockEdge::Top));
+            }
+            fn remove(&mut self) { self.0.remove(); }
+        }
+
+        let mut band = Band::new();
+        let mut bar = TopBar(Fake::new());
+        let monitor = edge_axes(MON, DockEdge::Top);
+        let work = edge_axes(bar.0.work, DockEdge::Top);
+        let expected = Rect::new(monitor.left, monitor.top + TASKBAR, monitor.right, monitor.top + TASKBAR + BAND);
+        assert_eq!(band.apply_on(&mut bar, Some(BAND), Some((monitor, work)), DockEdge::Top), Applied::Set(expected));
+        let work = edge_axes(bar.0.work, DockEdge::Top);
+        assert_eq!(band.apply_on(&mut bar, Some(BAND), Some((monitor, work)), DockEdge::Top), Applied::Unchanged);
+        assert_eq!(band.apply_on(&mut bar, None, None, DockEdge::Bottom), Applied::Released);
+        assert!(!band.registered());
+    }
+
     /// One apply with the work area as it is now.
     fn go(b: &mut Band, f: &mut Fake, want: Option<i32>) -> Applied {
         let view = Some((MON, f.work));

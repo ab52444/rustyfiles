@@ -308,14 +308,20 @@ impl Insets {
     /// What a window has before the host has worked out the real numbers (the first frame): the margins the layout wants, all round,
     /// for a dock of this size factor (logical px of the window's own coordinates).
     pub fn assumed(kind: Kind, size: f32) -> Insets {
+        Self::assumed_on(kind, size, DockEdge::Bottom)
+    }
+
+    pub fn assumed_on(kind: Kind, size: f32, edge: DockEdge) -> Insets {
         let shadow = layout::shadow_on();
-        let (edge, head) = (if shadow { layout::SHADOW_MARGIN } else { layout::EDGE_MARGIN }, layout::window_headroom(shadow));
-        let (side, top) = match kind {
-            Kind::Middle => (edge + layout::MIDDLE_RESERVE, head),
-            _ => (edge, edge),
-        };
+        let (margin, head) = (if shadow { layout::SHADOW_MARGIN } else { layout::EDGE_MARGIN }, layout::window_headroom(shadow));
         let grow = if kind == Kind::Middle { layout::MIDDLE_RESERVE } else { 0.0 };
-        Insets { margins: [side * size, top * size, side * size, edge * size], growth: grow * size }
+        let margins = match (kind, edge) {
+            (Kind::Middle, DockEdge::Top) => [margin + layout::MIDDLE_RESERVE, margin, margin + layout::MIDDLE_RESERVE, head],
+            (Kind::Middle, DockEdge::Right) => [head, margin + layout::MIDDLE_RESERVE, margin, margin + layout::MIDDLE_RESERVE],
+            (Kind::Middle, DockEdge::Bottom) => [margin + layout::MIDDLE_RESERVE, head, margin + layout::MIDDLE_RESERVE, margin],
+            _ => [margin, margin, margin, margin],
+        };
+        Insets { margins: margins.map(|v| v * size), growth: grow * size }
     }
 }
 
@@ -325,12 +331,18 @@ impl Insets {
 /// A side island's top margin is to its glass AS IT IS DRAWN NOW: a tall side island of a dock that is thin at the moment has its glass
 /// lower than at rest ([`set_side_squeeze`]), and its view is laid out in that glass.
 pub fn insets_on(mon: MonId, kind: Kind, cx: &App) -> Insets {
+    let edge = dock_edge(cx);
     let Some((geo, drop)) = cx.try_global::<Host>().and_then(|h| h.dock(mon)).and_then(|d| d.geo.map(|g| (g, d.side_drop))) else {
-        return Insets::assumed(kind, if kind == Kind::Middle { size_on(mon, cx) } else { side_size_on(mon, cx) });
+        return Insets::assumed_on(kind, if kind == Kind::Middle { size_on(mon, cx) } else { side_size_on(mon, cx) }, edge);
     };
     let mut insets = Insets::of(&geo, kind);
     if kind != Kind::Middle {
-        insets.margins[if vertical(cx) { 0 } else { 1 }] += drop as f32 / geo.scale;
+        let side_idx = match edge {
+            DockEdge::Bottom => 1,
+            DockEdge::Top => 3,
+            DockEdge::Right => 0,
+        };
+        insets.margins[side_idx] += drop as f32 / geo.scale;
     }
     insets
 }
@@ -569,7 +581,7 @@ pub(crate) fn secondary_dock_monitors(cx: &App) -> Vec<String> {
 
 /// Start and search stand in the middle with the apps ("Start and search in the middle"): on a bottom dock, apps not on the left.
 pub fn start_in_middle(cx: &App) -> bool {
-    cx.try_global::<Host>().is_some_and(|h| h.prefs.left_centre.is_some() && !h.prefs.apps_left && h.prefs.position == DockEdge::Bottom)
+    cx.try_global::<Host>().is_some_and(|h| h.prefs.left_centre.is_some() && !h.prefs.apps_left && h.prefs.position != DockEdge::Right)
 }
 
 pub fn vertical(cx: &App) -> bool {
@@ -973,9 +985,17 @@ fn lowered(glass: [f32; 4], drop: i32) -> [f32; 4] {
 }
 
 fn lowered_on_edge(glass: [f32; 4], drop: i32, edge: DockEdge) -> [f32; 4] {
-    if edge == DockEdge::Bottom { return lowered(glass, drop); }
-    let b = lowered([glass[1], glass[0], glass[3], glass[2]], drop);
-    [b[1], b[0], b[3], b[2]]
+    match edge {
+        DockEdge::Bottom => lowered(glass, drop),
+        DockEdge::Top => {
+            let d = (drop as f32).clamp(0.0, glass[3].max(0.0));
+            [glass[0], glass[1], glass[2], glass[3] - d]
+        }
+        DockEdge::Right => {
+            let b = lowered([glass[1], glass[0], glass[3], glass[2]], drop);
+            [b[1], b[0], b[3], b[2]]
+        }
+    }
 }
 
 fn lowered_rect(glass: Rect, drop: i32) -> Rect {
@@ -2212,7 +2232,7 @@ fn autohide_step(cx: &mut App) -> bool {
         let Some(d) = h.docks.iter_mut().find(|d| d.id == id) else { continue };
         let edge = h.prefs.position;
         let r = layout::edge_axes(r, edge);
-        let (x, y) = if edge == DockEdge::Right { (y, x) } else { (x, y) };
+        let (x, y) = layout::edge_point(x, y, edge);
         let in_x = x >= r.left && x < r.right;
         // (the inward coordinate must still be inside this monitor: on stacked monitors a bare
         // `y >= bottom - band` also matches every point of the next monitor below, so the upper

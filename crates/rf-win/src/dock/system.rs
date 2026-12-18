@@ -433,13 +433,26 @@ impl DockSystem {
         let shared = self.shared.lock().unwrap_or_else(|p| p.into_inner());
         let band = edge_band().or(shared.band).or(own_band());
         // The active band may still belong to the previous edge during a change.
-        let edge = band.map_or(shared.edge, |b| if b.width() < b.height() { DockEdge::Right } else { DockEdge::Bottom });
+        let edge = band.map_or(shared.edge, |b| band_edge(b, m.rect, shared.edge));
         Some((m, placement_area_on_edge(m.work, band, m.rect, edge)))
     }
 
-    /// The last known state of the full-screen check (kept up to date by the watch).
+        /// The last known state of the full-screen check (kept up to date by the watch).
     pub fn fullscreen(&self) -> bool {
         self.fullscreen.load(Ordering::Relaxed)
+    }
+}
+
+/// Which edge `band` belongs to on `monitor` (distinguishes Top from Bottom even while an edge change is in flight).
+fn band_edge(band: Rect, monitor: Rect, fallback: DockEdge) -> DockEdge {
+    if band.width() < band.height() {
+        DockEdge::Right
+    } else if band.top + band.bottom < monitor.top + monitor.bottom {
+        DockEdge::Top
+    } else if band.top + band.bottom > monitor.top + monitor.bottom {
+        DockEdge::Bottom
+    } else {
+        fallback
     }
 }
 
@@ -796,6 +809,7 @@ impl AppBarCalls for RealBar {
         let mut d = bar_data(self.hwnd);
         d.uEdge = match self.edge {
             DockEdge::Bottom => windows::Win32::UI::Shell::ABE_BOTTOM,
+            DockEdge::Top => windows::Win32::UI::Shell::ABE_TOP,
             DockEdge::Right => windows::Win32::UI::Shell::ABE_RIGHT,
         };
         d.rc = windows::Win32::Foundation::RECT { left: edge.left, top: edge.top, right: edge.right, bottom: edge.bottom };
@@ -807,6 +821,7 @@ impl AppBarCalls for RealBar {
         let mut d = bar_data(self.hwnd);
         d.uEdge = match self.edge {
             DockEdge::Bottom => windows::Win32::UI::Shell::ABE_BOTTOM,
+            DockEdge::Top => windows::Win32::UI::Shell::ABE_TOP,
             DockEdge::Right => windows::Win32::UI::Shell::ABE_RIGHT,
         };
         d.rc = windows::Win32::Foundation::RECT { left: rc.left, top: rc.top, right: rc.right, bottom: rc.bottom };
@@ -1458,5 +1473,20 @@ mod tests {
         assert!(!shellhook_may_toggle_fullscreen(6)); // HSHELL_REDRAW
         assert!(!shellhook_may_toggle_fullscreen(12)); // HSHELL_APPCOMMAND
         assert!(!shellhook_may_toggle_fullscreen(0x8006)); // HSHELL_FLASH
+    }
+
+    #[test]
+    fn band_edge_distinguishes_top_bottom_and_right() {
+        let mon = Rect::new(0, 0, 1920, 1080);
+        assert_eq!(band_edge(Rect::new(0, 0, 1920, 80), mon, DockEdge::Bottom), DockEdge::Top);
+        assert_eq!(band_edge(Rect::new(0, 48, 1920, 128), mon, DockEdge::Bottom), DockEdge::Top);
+        assert_eq!(band_edge(Rect::new(0, 0, 1920, 0), mon, DockEdge::Bottom), DockEdge::Top);
+        assert_eq!(band_edge(Rect::new(0, 1000, 1920, 1080), mon, DockEdge::Top), DockEdge::Bottom);
+        assert_eq!(band_edge(Rect::new(0, 1080, 1920, 1080), mon, DockEdge::Top), DockEdge::Bottom);
+        assert_eq!(band_edge(Rect::new(1840, 0, 1920, 1080), mon, DockEdge::Bottom), DockEdge::Right);
+        // Negative coordinates (monitor stacked above primary)
+        let upper = Rect::new(0, -1080, 1920, 0);
+        assert_eq!(band_edge(Rect::new(0, -1080, 1920, -1000), upper, DockEdge::Bottom), DockEdge::Top);
+        assert_eq!(band_edge(Rect::new(0, -80, 1920, 0), upper, DockEdge::Top), DockEdge::Bottom);
     }
 }

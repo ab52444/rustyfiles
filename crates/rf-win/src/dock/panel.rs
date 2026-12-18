@@ -63,6 +63,17 @@ pub fn place(glass: Rect, size: (f32, f32), scale: f32, side: Side, work: Rect) 
 pub fn place_on_edge(glass: Rect, size: (f32, f32), scale: f32, side: Side, work: Rect, edge: DockEdge) -> Rect {
     match edge {
         DockEdge::Bottom => place(glass, size, scale, side, work),
+        DockEdge::Top => {
+            let w = px(size.0, scale).clamp(1, work.width().max(1));
+            let top = (glass.bottom + px(GAP, scale)).max(work.top).min(work.bottom - 1);
+            let h = px(size.1, scale).clamp(1, (work.bottom - top).max(1));
+            let wanted = match side {
+                Side::Left => glass.left,
+                Side::Right => glass.right - w,
+            };
+            let left = wanted.clamp(work.left, (work.right - w).max(work.left));
+            Rect::from_xywh(left, top, w, h)
+        }
         DockEdge::Right => {
             let right = (glass.left - px(GAP, scale)).min(work.right).max(work.left + 1);
             let w = px(size.0, scale).clamp(1, right - work.left);
@@ -101,6 +112,16 @@ pub fn clear_of_islands(panel: Rect, others: &[Rect], scale: f32, work: Rect, ed
                 .fold(panel.bottom, i32::min)
                 .max(work.top + 1);
             let top = (bottom - panel.height()).max(work.top);
+            Rect::from_xywh(panel.left, top, panel.width(), (bottom - top).max(1))
+        }
+        DockEdge::Top => {
+            let top = others
+                .iter()
+                .filter(|o| o.width() > 0 && o.height() > 0 && o.left < panel.right && o.right > panel.left)
+                .map(|o| o.bottom + gap)
+                .fold(panel.top, i32::max)
+                .min(work.bottom - 1);
+            let bottom = (top + panel.height()).min(work.bottom);
             Rect::from_xywh(panel.left, top, panel.width(), (bottom - top).max(1))
         }
         DockEdge::Right => {
@@ -633,6 +654,29 @@ mod tests {
         assert_eq!(clear.right, middle.left - 8);
         assert_eq!(clear.width(), placed.width(), "it moves in whole");
         assert!(work.covers(&clear));
+    }
+
+    #[test]
+    fn top_edge_panels_open_downward_and_clear_taller_middle_island() {
+        let work = Rect::new(0, 80, 1920, 1080);
+        let left = Rect::from_xywh(12, 4, 330, 48);
+        let middle = Rect::from_xywh(620, 4, 680, 72);
+        let right = Rect::from_xywh(1920 - 12 - 280, 4, 280, 48);
+        let start = place_on_edge(left, (642.0, 720.0), 1.0, Side::Left, work, DockEdge::Top);
+        let status = place_on_edge(right, (360.0, 400.0), 1.0, Side::Right, work, DockEdge::Top);
+        assert_eq!(start.left, left.left);
+        assert_eq!(start.top, work.top);
+        assert_eq!(status.right, right.right);
+        assert_eq!(status.top, work.top);
+        assert!(work.covers(&start) && work.covers(&status));
+        // When floating (work.top == 0), a wide panel clears the taller middle island downward.
+        let float_work = Rect::new(0, 0, 1920, 1080);
+        let placed = place_on_edge(left, (642.0, 720.0), 1.0, Side::Left, float_work, DockEdge::Top);
+        assert_eq!(placed.top, left.bottom + 8);
+        let clear = clear_of_islands(placed, &[middle], 1.0, float_work, DockEdge::Top);
+        assert_eq!(clear.top, middle.bottom + 8);
+        assert_eq!(clear.height(), placed.height());
+        assert!(float_work.covers(&clear));
     }
 
     #[test]

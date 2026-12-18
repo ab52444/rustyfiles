@@ -525,7 +525,7 @@ fn source_rect(src: Source, cx: &App) -> Option<Rect> {
     let st = cx.try_global::<TrayState>()?;
     let (glass, unit) = glass_and_unit(cx)?;
     let edge = host::dock_edge(cx);
-    let axes = |r| rf_win::dock::layout::edge_axes(r, edge);
+    let axes = |r| rf_win::dock::layout::orient_axes(r, edge);
     let glass = axes(glass);
     match src {
         Source::Strip(j) => (j < st.lay.visible.len()).then(|| axes(ts::cell_rect(glass, unit, j))),
@@ -584,7 +584,7 @@ pub fn report_rects(cx: &App) {
     let Some(snap) = &st.snap else { return };
     let Some((glass, unit)) = glass_and_unit(cx) else { return };
     let edge = host::dock_edge(cx);
-    let axes = |r| rf_win::dock::layout::edge_axes(r, edge);
+    let axes = |r| rf_win::dock::layout::orient_axes(r, edge);
     let glass = axes(glass);
     let mut rects: Vec<(IconKey, Rect)> = Vec::with_capacity(snap.icons.len());
     for (j, &i) in st.lay.visible.iter().enumerate() {

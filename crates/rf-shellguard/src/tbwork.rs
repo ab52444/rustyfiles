@@ -31,6 +31,7 @@ use crate::tbmodel::{MonitorGeom, WorkChange};
 pub enum DockEdge {
     #[default]
     Bottom,
+    Top,
     Right,
 }
 
@@ -40,6 +41,7 @@ pub fn monitor_less_band_on(monitor: [i32; 4], thickness: i32, edge: DockEdge) -
     let thickness = thickness.max(1);
     match edge {
         DockEdge::Bottom => [left, top, right, (bottom - thickness).max(top + 1)],
+        DockEdge::Top => [left, (top + thickness).min(bottom - 1), right, bottom],
         DockEdge::Right => [left, top, (right - thickness).max(left + 1), bottom],
     }
 }
@@ -142,6 +144,11 @@ fn band_cut(work: [i32; 4], strip_only: [i32; 4]) -> bool {
     near(work[0], strip_only[0]) && near(work[1], strip_only[1]) && near(work[2], strip_only[2]) && work[3] < strip_only[3] - 1 && work[3] > strip_only[1] + (strip_only[3] - strip_only[1]) / 2
 }
 
+/// Mirror of [`band_cut`] for a top taskbar + top dock band: top edge cut below `strip_only[1]`, never past the middle.
+fn band_cut_top(work: [i32; 4], strip_only: [i32; 4]) -> bool {
+    near(work[0], strip_only[0]) && near(work[2], strip_only[2]) && near(work[3], strip_only[3]) && work[1] > strip_only[1] + 1 && work[1] < strip_only[1] + (strip_only[3] - strip_only[1]) / 2
+}
+
 /// What is there on one monitor, as far as the rule can tell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -219,6 +226,7 @@ impl EdgePlan {
         let target = band.map_or(m.rect, |thickness| monitor_less_band_on(m.rect, thickness, edge));
         Some(match edge {
             DockEdge::Bottom => [l, target[3], r, b],
+            DockEdge::Top => [l, t, r, target[1]],
             DockEdge::Right => [target[2], t, r, b],
         })
     }
@@ -281,6 +289,8 @@ pub fn plan_edge_bands_on(monitors: &[MonitorGeom], bars: &[[i32; 4]], band: Opt
                 // (a work area that already is the target is ours, whatever it looks like)
                 let own_band = if side == Side::Bottom && dock_edge == DockEdge::Bottom {
                     band_cut(m.work, strip_only)
+                } else if side == Side::Top && dock_edge == DockEdge::Top {
+                    band_cut_top(m.work, strip_only)
                 } else {
                     // A reservation on a different edge must match the known dock band exactly.
                     band.is_some_and(|t| same(m.work, monitor_less_band_on(strip_only, t, dock_edge)))
@@ -726,5 +736,31 @@ mod tests {
             assert_eq!(p.monitors[0].target, want, "primary {primary}, band {band:?}");
             assert_eq!(p.changes().len(), 1);
         }
+    }
+
+    #[test]
+    fn top_dock_band_is_independent_of_the_native_taskbar_edge() {
+        // Bottom native taskbar hidden while the dock reserves the top edge on both monitors.
+        let b_rect = [2560, 0, 4480, 1080];
+        let b_bar = [2560, 1032, 4480, 1080];
+        let a = mon("A", A, [0, 0, 2560, 1392], true);
+        let b = mon("B", b_rect, [2560, 0, 4480, 1032], false);
+        let p = plan_edge_bands_on(&[a, b], &[BAR, b_bar], Some(80), &[], &[("B".into(), 64)], DockEdge::Top);
+        assert_eq!(p.monitors[0].verdict, Verdict::Set);
+        assert_eq!(p.monitors[0].target, [0, 80, 2560, 1440]);
+        assert_eq!(p.monitors[1].verdict, Verdict::Set);
+        assert_eq!(p.monitors[1].target, [2560, 64, 4480, 1080]);
+        assert_eq!(p.dock_edge_on(Some(80), DockEdge::Top), Some([0, 0, 2560, 80]));
+        assert_eq!(p.dock_edge_on(None, DockEdge::Top), Some([0, 0, 2560, 0]));
+        // Never empties the monitor even with an oversized thickness.
+        assert_eq!(monitor_less_band_on(A, 9999, DockEdge::Top), [0, 1439, 2560, 1440]);
+        // Top native taskbar + held top dock band is recognised as ours.
+        let top_bar = [0, 0, 2560, 48];
+        let held = mon("A", A, [0, 128, 2560, 1440], true);
+        let p2 = plan_edge_bands_on(&[held], &[top_bar], Some(80), &[], &[], DockEdge::Top);
+        assert_eq!(p2.monitors[0].verdict, Verdict::Set);
+        assert!(p2.monitors[0].band_held);
+        assert_eq!(p2.monitors[0].target, [0, 80, 2560, 1440]);
+        assert_eq!(p2.monitors[0].user_work, [0, 48, 2560, 1440]);
     }
 }

@@ -46,11 +46,30 @@ impl Rect {
 }
 
 /// Convert between screen coordinates and the dock's along-edge/inward axes.
+/// On the top edge screen Y is reflected so the dock edge stays at `bottom` and inward is toward `top`.
 /// The right edge's along-edge coordinate is screen Y. This conversion is its own inverse.
 pub fn edge_axes(rect: Rect, edge: DockEdge) -> Rect {
     match edge {
         DockEdge::Bottom => rect,
+        DockEdge::Top => Rect::new(rect.left, -rect.bottom, rect.right, -rect.top),
         DockEdge::Right => Rect::new(rect.top, rect.left, rect.bottom, rect.right),
+    }
+}
+
+/// Convert a screen point `(x, y)` into the same along-edge/inward axes as [`edge_axes`], preserving half-open `Rect::contains`.
+pub fn edge_point(x: i32, y: i32, edge: DockEdge) -> (i32, i32) {
+    match edge {
+        DockEdge::Bottom => (x, y),
+        DockEdge::Top => (x, -y - 1),
+        DockEdge::Right => (y, x),
+    }
+}
+
+/// Convert between screen coordinates and horizontal/vertical orientation only (keeps top-edge islands upright).
+pub fn orient_axes(rect: Rect, edge: DockEdge) -> Rect {
+    match edge {
+        DockEdge::Right => Rect::new(rect.top, rect.left, rect.bottom, rect.right),
+        DockEdge::Bottom | DockEdge::Top => rect,
     }
 }
 
@@ -257,8 +276,8 @@ pub fn islands_sized_on_edge(work: Rect, scale: f32, side_scale: f32, widths: Wi
     // A vertical dock's side columns are as wide as their OWN size makes them, not at least the middle island: smaller side islands
     // kept the dock's width and only their text got smaller (cheyckit on Discord, 2026-12-13).
     let at_least_middle = side_tall && edge != DockEdge::Right;
-    let bottom = edge == DockEdge::Bottom;
-    let layout = islands_sized_cross(edge_axes(work, edge), scale, side_scale, widths, at_least_middle, side_base, apps_left && bottom, left_centred.filter(|_| bottom));
+    let horizontal = edge != DockEdge::Right;
+    let layout = islands_sized_cross(edge_axes(work, edge), scale, side_scale, widths, at_least_middle, side_base, apps_left && horizontal, left_centred.filter(|_| horizontal));
     Islands {
         left: edge_axes(layout.left, edge),
         middle: edge_axes(layout.middle, edge),
@@ -741,7 +760,7 @@ mod tests {
     #[test]
     fn islands_sized_scales_side_islands_independently_and_matches_when_equal() {
         let work = Rect::new(0, 0, 1920, 1080);
-        for edge in [DockEdge::Bottom, DockEdge::Right] {
+        for edge in [DockEdge::Bottom, DockEdge::Top, DockEdge::Right] {
             for tall in [false, true] {
                 assert_eq!(
                     islands_sized_on_edge(work, 1.25, 1.25, W, tall, edge, false, None),
@@ -789,5 +808,46 @@ mod tests {
         assert!(sec.left.left >= secondary.left && sec.right.right <= secondary.right);
         assert!(sec.left.right + px(MIN_GAP, 0.85) <= sec.middle.left);
         assert!(sec.middle.right + px(MIN_GAP, 0.85) <= sec.right.left);
+    }
+
+    #[test]
+    fn top_edge_layout_headroom_and_placement_area() {
+        for (monitor, scale) in [(Rect::new(0, 0, 1920, 1080), 1.0), (Rect::new(0, -1440, 2560, 0), 1.5)] {
+            let band = Rect::from_xywh(monitor.left, monitor.top, monitor.width(), reserved_thickness(scale));
+            let work = Rect::new(monitor.left, band.bottom, monitor.right, monitor.bottom);
+            let area = placement_area_on_edge(work, Some(band), monitor, DockEdge::Top);
+            assert_eq!(area, monitor, "top band is restored into placement area");
+            let isl = islands_sized_on_edge(area, scale, scale, W, false, DockEdge::Top, false, None);
+            let top_y = area.top + px(MARGIN_BOTTOM, scale);
+            assert_eq!(isl.left.top, top_y);
+            assert_eq!(isl.middle.top, top_y);
+            assert_eq!(isl.right.top, top_y);
+            assert_eq!(isl.middle.height(), px(MIDDLE_HEIGHT, scale));
+            assert_eq!(isl.left.height(), px(SIDE_HEIGHT, scale));
+            assert_eq!(edge_axes(edge_axes(isl.middle, DockEdge::Top), DockEdge::Top), isl.middle);
+            // Headroom extends below the middle glass on Top, while staying within the monitor.
+            let pl = placements_on_edge(&isl, monitor, scale, false, DockEdge::Top);
+            let [ml, mt, mr, mb] = pl.middle.margins();
+            assert_eq!(mt, px(EDGE_MARGIN, scale));
+            assert_eq!(mb, px(WINDOW_HEADROOM, scale));
+            assert_eq!(ml, px(EDGE_MARGIN + MIDDLE_RESERVE, scale));
+            assert_eq!(mr, px(EDGE_MARGIN + MIDDLE_RESERVE, scale));
+            assert!(monitor.covers(&pl.middle.window));
+            // `edge_point` matches half-open `Rect::contains` for every corner of `isl.middle`.
+            let logical = edge_axes(isl.middle, DockEdge::Top);
+            for (x, y) in [
+                (isl.middle.left, isl.middle.top),
+                (isl.middle.right - 1, isl.middle.bottom - 1),
+                (isl.middle.left, isl.middle.bottom),
+                (isl.middle.left, isl.middle.top - 1),
+            ] {
+                let (px_x, px_y) = edge_point(x, y, DockEdge::Top);
+                assert_eq!(logical.contains(px_x, px_y), isl.middle.contains(x, y), "({x}, {y})");
+            }
+            // Horizontal apps_left works on Top too.
+            let aligned = islands_sized_on_edge(area, scale, scale, W, false, DockEdge::Top, true, None);
+            assert!(aligned.middle.left < isl.middle.left);
+            assert_eq!(aligned.middle.top, top_y);
+        }
     }
 }
